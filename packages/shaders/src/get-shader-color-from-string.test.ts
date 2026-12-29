@@ -1,4 +1,4 @@
-import { expect, test, describe } from 'bun:test';
+import { expect, test, describe, spyOn } from 'bun:test';
 import { getShaderColorFromString } from './get-shader-color-from-string.js';
 
 describe('getShaderColorFromString', () => {
@@ -92,6 +92,54 @@ describe('getShaderColorFromString', () => {
   test('returns fallback for malformed rgb/hsl', () => {
     expect(getShaderColorFromString('rgb(nope)')).toEqual([0.5, 0.5, 0.5, 1]);
     expect(getShaderColorFromString('hsl(nope)')).toEqual([0.5, 0.5, 0.5, 1]);
+  });
+
+  test('handles uppercase RGB and HSL prefixes', () => {
+    expect(getShaderColorFromString('RGB(255, 0, 0)')).toEqual([1, 0, 0, 1]);
+    expect(getShaderColorFromString('HSL(0, 100%, 50%)')).toEqual([1, 0, 0, 1]);
+    expect(getShaderColorFromString('Rgb(255, 0, 0)')).toEqual([1, 0, 0, 1]);
+  });
+
+  test('rejects mixed comma and space separators', () => {
+    expect(getShaderColorFromString('rgb(255, 0 0)')).toEqual([0.5, 0.5, 0.5, 1]);
+    expect(getShaderColorFromString('hsl(0, 100% 50%)')).toEqual([0.5, 0.5, 0.5, 1]);
+  });
+
+  test('handles percent channels in rgb', () => {
+    expect(getShaderColorFromString('rgb(100% 0% 0%)')).toEqual([1, 0, 0, 1]);
+    expect(getShaderColorFromString('rgb(100% 40% 0%)')).toEqual([1, 0.4, 0, 1]);
+  });
+
+  test('handles hsl with plain numbers for s/l in space syntax', () => {
+    expect(getShaderColorFromString('hsl(0 100 50)')).toEqual([1, 0, 0, 1]);
+    const withPct = getShaderColorFromString('hsl(200 80% 50%)');
+    const withoutPct = getShaderColorFromString('hsl(200 80 50)');
+    expect(withoutPct).toEqual(withPct);
+  });
+
+  test('handles rad, turn and grad hue units', () => {
+    expect(getShaderColorFromString('hsl(0rad 100% 50%)')).toEqual([1, 0, 0, 1]);
+    expect(getShaderColorFromString('hsl(0turn 100% 50%)')).toEqual([1, 0, 0, 1]);
+    expect(getShaderColorFromString('hsl(0grad 100% 50%)')).toEqual([1, 0, 0, 1]);
+    const fromDeg = getShaderColorFromString('hsl(120deg 100% 50%)');
+    const fromRad = getShaderColorFromString('hsl(2.094395102rad 100% 50%)');
+    expect(fromRad[0]).toBeCloseTo(fromDeg[0], 3);
+    expect(fromRad[1]).toBeCloseTo(fromDeg[1], 3);
+    expect(fromRad[2]).toBeCloseTo(fromDeg[2], 3);
+    const fromTurn = getShaderColorFromString('hsl(0.5turn 100% 50%)');
+    const from180 = getShaderColorFromString('hsl(180deg 100% 50%)');
+    expect(fromTurn[0]).toBeCloseTo(from180[0], 5);
+    expect(fromTurn[1]).toBeCloseTo(from180[1], 5);
+    expect(fromTurn[2]).toBeCloseTo(from180[2], 5);
+  });
+
+  test('warns on invalid rgb/hsl strings', () => {
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    getShaderColorFromString('rgb(nope)');
+    expect(warn).toHaveBeenCalledWith('Invalid rgb/rgba color string', 'rgb(nope)');
+    getShaderColorFromString('hsl(nope)');
+    expect(warn).toHaveBeenCalledWith('Invalid hsl/hsla color string', 'hsl(nope)');
+    warn.mockRestore();
   });
 
   // Test color value ranges

@@ -18,15 +18,22 @@ export function getShaderColorFromString(
     g: number,
     b: number,
     a = 1;
+  const lc = colorString.toLowerCase();
   if (colorString.startsWith('#')) {
     [r, g, b, a] = hexToRgba(colorString);
-  } else if (colorString.startsWith('rgb')) {
+  } else if (lc.startsWith('rgb')) {
     const rgba = parseRgba(colorString);
-    if (rgba === null) return fallbackColor;
+    if (rgba === null) {
+      console.warn('Invalid rgb/rgba color string', colorString);
+      return fallbackColor;
+    }
     [r, g, b, a] = rgba;
-  } else if (colorString.startsWith('hsl')) {
+  } else if (lc.startsWith('hsl')) {
     const hsla = parseHsla(colorString);
-    if (hsla === null) return fallbackColor;
+    if (hsla === null) {
+      console.warn('Invalid hsl/hsla color string', colorString);
+      return fallbackColor;
+    }
     [r, g, b, a] = hslaToRgba(hsla);
   } else {
     console.error('Unsupported color format', colorString);
@@ -71,13 +78,24 @@ function hexToRgba(hex: string): [number, number, number, number] {
 
 // A CSS number: optional sign, digits with an optional fraction, or a bare fraction like .5
 const num = '[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)';
-// Channel separator (comma or whitespace) and alpha separator (comma or slash)
-const sep = '\\s*[,\\s]\\s*';
-const alphaPart = `(?:\\s*[,/]\\s*(${num})(%?))?`;
-const rgbaRegex = new RegExp(`^rgba?\\s*\\(\\s*(${num})${sep}(${num})${sep}(${num})${alphaPart}\\s*\\)$`, 'i');
-const hslaRegex = new RegExp(
-  `^hsla?\\s*\\(\\s*(${num})(?:deg)?${sep}(${num})%${sep}(${num})%${alphaPart}\\s*\\)$`,
-  'i'
+const alphaComma = `(?:\\s*,\\s*(${num})(%?))?`;
+const alphaSlash = `(?:\\s*/\\s*(${num})(%?))?`;
+
+// Legacy rgb: rgba?(N, N, N [, A]) -- commas between all channels, no mixed separators
+const rgbaLegacy = new RegExp(
+  `^rgba?\\s*\\(\\s*(${num})\\s*,\\s*(${num})\\s*,\\s*(${num})${alphaComma}\\s*\\)$`, 'i'
+);
+// Modern rgb: rgb(N[%] N[%] N[%] [/ A]) -- spaces between channels, percent channels allowed
+const rgbaModern = new RegExp(
+  `^rgba?\\s*\\(\\s*(${num})(%?)\\s+(${num})(%?)\\s+(${num})(%?)${alphaSlash}\\s*\\)$`, 'i'
+);
+// Legacy hsl: hsla?(H[unit], N%, N% [, A]) -- commas between all channels
+const hslaLegacy = new RegExp(
+  `^hsla?\\s*\\(\\s*(${num})(deg|rad|turn|grad)?\\s*,\\s*(${num})%\\s*,\\s*(${num})%${alphaComma}\\s*\\)$`, 'i'
+);
+// Modern hsl: hsl(H[unit] N[%] N[%] [/ A]) -- spaces, percent optional on s/l, hue units supported
+const hslaModern = new RegExp(
+  `^hsla?\\s*\\(\\s*(${num})(deg|rad|turn|grad)?\\s+(${num})(%?)\\s+(${num})(%?)${alphaSlash}\\s*\\)$`, 'i'
 );
 
 function parseAlpha(value: string | undefined, percent: string | undefined): number {
@@ -85,34 +103,58 @@ function parseAlpha(value: string | undefined, percent: string | undefined): num
   return percent ? parseFloat(value) / 100 : parseFloat(value);
 }
 
-/** Parse RGBA string to RGBA (0 to 1 range), or null if unparseable */
-function parseRgba(rgba: string): [number, number, number, number] | null {
-  // Accepts rgb(255, 0, 0), rgba(255, 0, 0, 0.5) and rgb(255 0 0 / 50%)
-  const match = rgba.match(rgbaRegex);
-  if (!match) return null;
-
-  return [
-    parseFloat(match[1] ?? '0') / 255,
-    parseFloat(match[2] ?? '0') / 255,
-    parseFloat(match[3] ?? '0') / 255,
-    parseAlpha(match[4], match[5]),
-  ];
+function parseHue(value: string, unit: string | undefined): number {
+  const v = parseFloat(value);
+  switch (unit?.toLowerCase()) {
+    case 'rad': return v * (180 / Math.PI);
+    case 'turn': return v * 360;
+    case 'grad': return v * 0.9;
+    default: return v;
+  }
 }
 
-/** Parse HSLA string, or null if unparseable */
+/** Parse RGBA string to RGBA (0 to 1 range), or null if unparseable */
+function parseRgba(rgba: string): [number, number, number, number] | null {
+  // Legacy: rgb(255, 0, 0), rgba(255, 0, 0, 0.5)
+  let match = rgba.match(rgbaLegacy);
+  if (match) {
+    return [
+      parseFloat(match[1]) / 255,
+      parseFloat(match[2]) / 255,
+      parseFloat(match[3]) / 255,
+      parseAlpha(match[4], match[5]),
+    ];
+  }
+  // Modern: rgb(255 0 0), rgb(255 0 0 / 0.5), rgb(100% 40% 0%)
+  match = rgba.match(rgbaModern);
+  if (match) {
+    return [
+      match[2] ? parseFloat(match[1]) / 100 : parseFloat(match[1]) / 255,
+      match[4] ? parseFloat(match[3]) / 100 : parseFloat(match[3]) / 255,
+      match[6] ? parseFloat(match[5]) / 100 : parseFloat(match[5]) / 255,
+      parseAlpha(match[7], match[8]),
+    ];
+  }
+  return null;
+}
+
+/** Parse HSLA string to [h, s, l, a], or null if unparseable */
 function parseHsla(hsla: string): [number, number, number, number] | null {
-  // Accepts hsl(210, 50%, 50%), hsla(210.5, 50%, 50%, 0.5) and hsl(210deg 50% 50% / 50%)
-  const match = hsla.match(hslaRegex);
-  if (!match) return null;
-
-  const hue = parseFloat(match[1] ?? '0') % 360;
-
-  return [
-    hue < 0 ? hue + 360 : hue,
-    parseFloat(match[2] ?? '0'),
-    parseFloat(match[3] ?? '0'),
-    parseAlpha(match[4], match[5]),
-  ];
+  // Legacy: hsl(210, 50%, 50%), hsla(210.5, 50%, 50%, 0.5)
+  let match = hsla.match(hslaLegacy);
+  if (match) {
+    const hue = parseHue(match[1], match[2]);
+    const h = ((hue % 360) + 360) % 360;
+    return [h, parseFloat(match[3]), parseFloat(match[4]), parseAlpha(match[5], match[6])];
+  }
+  // Modern: hsl(210deg 50% 50% / 50%), hsl(200 80% 50%), hsl(200 80 50)
+  match = hsla.match(hslaModern);
+  if (match) {
+    const hue = parseHue(match[1], match[2]);
+    const h = ((hue % 360) + 360) % 360;
+    return [h, parseFloat(match[3]), parseFloat(match[5]), parseAlpha(match[7], match[8])];
+  }
+  return null;
 }
 
 /** Convert HSLA to RGBA (0 to 1 range) */
